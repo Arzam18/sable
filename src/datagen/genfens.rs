@@ -30,7 +30,7 @@ struct GenfensArgs {
 }
 
 #[derive(Clone, Copy)]
-struct PlyRange {
+pub(super) struct PlyRange {
     min: u32,
     max: u32,
 }
@@ -95,7 +95,7 @@ fn parse_nonzero_usize(raw: &str, label: &str) -> Result<usize> {
     Ok(value)
 }
 
-fn parse_ply_range(raw: &str) -> Result<PlyRange> {
+pub(super) fn parse_ply_range(raw: &str) -> Result<PlyRange> {
     let Some((min, max)) = raw.split_once('-') else {
         let plies = raw
             .parse::<u32>()
@@ -118,9 +118,10 @@ fn parse_ply_range(raw: &str) -> Result<PlyRange> {
     Ok(PlyRange { min, max })
 }
 
-fn load_start_positions(book: &str) -> Result<Vec<String>> {
-    if book.eq_ignore_ascii_case("none") {
-        return Ok(vec!["startpos".to_owned()]);
+pub(super) fn load_start_positions(book: &str) -> Result<Vec<String>> {
+    if book.eq_ignore_ascii_case("none") || book.eq_ignore_ascii_case("dfrc") {
+        let start = if book.eq_ignore_ascii_case("dfrc") { "dfrc" } else { "startpos" };
+        return Ok(vec![start.to_owned()]);
     }
 
     let file = File::open(Path::new(book)).with_context(|| format!("failed to open book: {book}"))?;
@@ -168,7 +169,7 @@ fn epd_integer_operand(tokens: &[&str], opcode: &str) -> Option<u32> {
     })
 }
 
-fn generate_opening(
+pub(super) fn generate_opening(
     starts: &[String],
     plies: PlyRange,
     rng: &mut SplitMix64,
@@ -176,7 +177,14 @@ fn generate_opening(
 ) -> Result<String> {
     for _ in 0..MAX_GENERATION_ATTEMPTS {
         let start = &starts[rng.index(starts.len())];
-        set_start(engine, start)?;
+        if start == "dfrc" {
+            let mut board = viriformat::chess::board::Board::new();
+            board.set_dfrc_idx(rng.index(960 * 960));
+            engine.set_option("UCI_Chess960", Some("true"))?;
+            engine.set_fen_with_moves(&board.to_string(), &[])?;
+        } else {
+            set_start(engine, start)?;
+        }
         play_random_plies(engine, plies.sample(rng), rng);
         if engine.status() == GameStatus::Ongoing {
             return Ok(engine.full_fen());
@@ -209,24 +217,35 @@ fn play_random_plies(engine: &mut Engine, plies: u32, rng: &mut SplitMix64) {
     }
 }
 
-struct SplitMix64 {
+pub(super) struct SplitMix64 {
     state: u64,
 }
 
 impl SplitMix64 {
-    fn new(seed: u64) -> Self {
+    pub(super) fn new(seed: u64) -> Self {
         Self { state: seed }
     }
 
+    const STEP: u64 = 0x9e3779b97f4a7c15;
+
+    pub(super) fn for_game(seed: u64, index: u64) -> Self {
+        let mut stream = Self::new(seed.wrapping_add(index.wrapping_mul(Self::STEP)));
+        Self::new(stream.next_u64())
+    }
+
     fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15);
+        self.state = self.state.wrapping_add(Self::STEP);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
         z ^ (z >> 31)
     }
 
-    fn index(&mut self, len: usize) -> usize {
+    pub(super) fn fraction(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    pub(super) fn index(&mut self, len: usize) -> usize {
         debug_assert!(len > 0);
         (self.next_u64() % len as u64) as usize
     }
