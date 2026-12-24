@@ -29,10 +29,9 @@ jobs:
       # ============================================================
       # GOLIATH NNUE NETWORK
       #
-      # The Makefile normally downloads this before building.
-      # This workflow calls cargo directly, so download it here.
-      # download_net.py verifies the official SHA-256 checksum.
-      # build.rs then embeds the network into the executable.
+      # download_net.py is hardcoded to Mishhvar. Download the
+      # Goliath release asset directly instead, validate its exact
+      # size and SHA-256, then explicitly select it for build.rs.
       # ============================================================
 
       - name: Download and verify Goliath NNUE
@@ -40,29 +39,70 @@ jobs:
         run: |
           set -euo pipefail
 
-          python3 ./download_net.py
-
           NETWORK="nets/goliath.nnue"
+          NETWORK_TMP="${NETWORK}.tmp"
+          NETWORK_URL="https://github.com/Silverrzz/sable-nets/releases/download/goliath/goliath.nnue"
           EXPECTED_SIZE="2424960"
           EXPECTED_SHA256="b04afc7560d0e147c4a311efddf1a4a490e78d83edb3dc28ad2a73c50215abe6"
 
-          if [ ! -s "$NETWORK" ]; then
-            echo "ERROR: Goliath NNUE was not downloaded."
-            exit 1
+          mkdir -p "$(dirname "$NETWORK")"
+
+          # Reuse an existing file only when both size and checksum match.
+          VERIFIED=false
+          if [ -s "$NETWORK" ]; then
+            ACTUAL_SIZE="$(stat -c '%s' "$NETWORK")"
+            if [ "$ACTUAL_SIZE" = "$EXPECTED_SIZE" ] \
+              && printf '%s  %s\n' "$EXPECTED_SHA256" "$NETWORK" \
+                | sha256sum --check --status; then
+              VERIFIED=true
+              echo "Existing Goliath network is valid."
+            else
+              echo "Existing network is not the expected Goliath file; replacing it."
+              rm -f "$NETWORK"
+            fi
           fi
 
-          ACTUAL_SIZE="$(stat -c '%s' "$NETWORK")"
-          if [ "$ACTUAL_SIZE" != "$EXPECTED_SIZE" ]; then
-            echo "ERROR: Unexpected Goliath NNUE size: $ACTUAL_SIZE bytes"
-            echo "Expected: $EXPECTED_SIZE bytes"
-            exit 1
-          fi
+          if [ "$VERIFIED" != true ]; then
+            rm -f "$NETWORK_TMP"
 
-          echo "$EXPECTED_SHA256  $NETWORK" | sha256sum --check --status
+            echo "Downloading official Goliath NNUE..."
+            curl \
+              --fail \
+              --location \
+              --retry 5 \
+              --retry-all-errors \
+              --retry-delay 2 \
+              --connect-timeout 30 \
+              --max-time 600 \
+              --output "$NETWORK_TMP" \
+              "$NETWORK_URL"
+
+            if [ ! -s "$NETWORK_TMP" ]; then
+              echo "ERROR: Goliath NNUE download produced an empty file."
+              exit 1
+            fi
+
+            ACTUAL_SIZE="$(stat -c '%s' "$NETWORK_TMP")"
+            if [ "$ACTUAL_SIZE" != "$EXPECTED_SIZE" ]; then
+              echo "ERROR: Unexpected Goliath NNUE size: $ACTUAL_SIZE bytes"
+              echo "Expected: $EXPECTED_SIZE bytes"
+              exit 1
+            fi
+
+            printf '%s  %s\n' "$EXPECTED_SHA256" "$NETWORK_TMP" \
+              | sha256sum --check
+
+            mv "$NETWORK_TMP" "$NETWORK"
+          fi
 
           echo "Verified Goliath NNUE:"
           ls -lh "$NETWORK"
           sha256sum "$NETWORK"
+
+          # build.rs supports SABLE_EVAL_FILE; set it so Cargo embeds
+          # this Goliath network instead of the default Mishhvar path.
+          echo "SABLE_EVAL_FILE=$GITHUB_WORKSPACE/$NETWORK" >> "$GITHUB_ENV"
+          echo "SABLE_EVAL_LABEL=Goliath" >> "$GITHUB_ENV"
 
 
       # ============================================================
